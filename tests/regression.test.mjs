@@ -276,3 +276,29 @@ test("chat 'Private to Session Notes' diverts plain GM messages to notes and let
   assert.equal(chatNotes.onChatMessage(null, "<p>x</p>"), true);
   chatNotes.setChatNotesMode(false);
 });
+
+test("glossary opens when entries link to compendium journal pages, missing, or broken documents", async () => {
+  const { GlossaryManagerApp } = await import("../scripts/apps/glossary-manager.mjs");
+  reset(); await privateData.initializePrivateData();
+  const PAGE = "Compendium.dnd-players-handbook.content.JournalEntry.a.JournalEntryPage.b";
+  // Same rules as Foundry: compendium pages throw in the sync lookup unless strict is false.
+  globalThis.fromUuidSync = (uuid, { strict = true } = {}) => {
+    if (uuid === "Actor.x") return { name: "Kalindra" };
+    if (uuid === PAGE && strict) throw new Error("cannot be retrieved synchronously");
+    return null;
+  };
+  globalThis.fromUuid = async uuid => {
+    if (uuid === "Broken.link") throw new Error("bad uuid");
+    return uuid === PAGE ? { name: "Blinded" } : null;
+  };
+  const entry = (id, link) => ({ id, term: id, aliases: [], gmTip: "", playerTip: "", link });
+  await glossary.saveGlossary({ folders: [], entries: [
+    entry("actor", "Actor.x"), entry("broken", "Broken.link"), entry("gone", "Actor.gone"), entry("none", ""), entry("page", PAGE)
+  ] });
+  const warn = console.warn; console.warn = () => {};
+  let context;
+  try { context = await new GlossaryManagerApp()._prepareContext({}); } finally { console.warn = warn; }
+  const MISSING = "GMTOOLS.Screen.MissingDocument";
+  assert.deepEqual(context.uncategorized.map(e => e.linkName), ["Kalindra", MISSING, MISSING, "", "Blinded"]);
+  delete globalThis.fromUuidSync; delete globalThis.fromUuid;
+});

@@ -8,6 +8,22 @@ import {
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
 
 
+/**
+ * Display name for an entry's linked document. Pages inside compendium journals
+ * (e.g. the dnd5e condition rules) can't be looked up synchronously, so those
+ * fall through to the async lookup. A bad link must never stop the glossary opening.
+ */
+async function linkedName(uuid) {
+  if (!uuid) return "";
+  let doc = null;
+  try {
+    doc = fromUuidSync(uuid, { strict: false }) ?? await fromUuid(uuid);
+  } catch (err) {
+    console.warn(`${MODULE_ID} | Could not look up glossary link ${uuid}`, err);
+  }
+  return doc?.name ?? game.i18n.localize("GMTOOLS.Screen.MissingDocument");
+}
+
 /** Folders as a nested tree, sorted by name. */
 function folderTree(folders, parent = null) {
   return folders
@@ -83,8 +99,7 @@ export class GlossaryManagerApp extends HandlebarsApplicationMixin(ApplicationV2
     body: { template: TEMPLATES.glossaryManager }
   };
 
-  #entryVM(e) {
-    const linked = e.link ? fromUuidSync(e.link) : null;
+  #entryVM(e, linkNames) {
     return {
       id: e.id,
       term: e.term,
@@ -95,7 +110,7 @@ export class GlossaryManagerApp extends HandlebarsApplicationMixin(ApplicationV2
       mirrorGM: !!e.mirrorGM,
       showPlayerTip: !!e.playerTip && !e.mirrorGM,
       hasLink: !!e.link,
-      linkName: e.link ? (linked?.name ?? game.i18n.localize("GMTOOLS.Screen.MissingDocument")) : ""
+      linkName: linkNames.get(e.link) ?? ""
     };
   }
 
@@ -103,12 +118,18 @@ export class GlossaryManagerApp extends HandlebarsApplicationMixin(ApplicationV2
     const { folders, entries } = getGlossary();
     const sorted = [...entries].sort((a, b) => a.term.localeCompare(b.term));
 
+    // One at a time: conditions share a journal, so the first lookup caches it for the rest.
+    const linkNames = new Map();
+    for (const { link } of sorted) {
+      if (link && !linkNames.has(link)) linkNames.set(link, await linkedName(link));
+    }
+
     const byFolder = new Map();
     const uncategorized = [];
     for (const e of sorted) {
       const inFolder = e.folder && folders.some(f => f.id === e.folder);
-      if (inFolder) (byFolder.get(e.folder) ?? byFolder.set(e.folder, []).get(e.folder)).push(this.#entryVM(e));
-      else uncategorized.push(this.#entryVM(e));
+      if (inFolder) (byFolder.get(e.folder) ?? byFolder.set(e.folder, []).get(e.folder)).push(this.#entryVM(e, linkNames));
+      else uncategorized.push(this.#entryVM(e, linkNames));
     }
 
     const build = (parent, depth) => folders
@@ -359,10 +380,7 @@ export class GlossaryManagerApp extends HandlebarsApplicationMixin(ApplicationV2
  */
 export async function entryDialog(initial = null, { gapMode = false } = {}) {
     const i18n = key => game.i18n.localize(`GMTOOLS.Glossary.${key}`);
-    const linkDoc = initial?.link ? fromUuidSync(initial.link) : null;
-    const linkName = initial?.link
-      ? (linkDoc?.name ?? game.i18n.localize("GMTOOLS.Screen.MissingDocument"))
-      : "";
+    const linkName = await linkedName(initial?.link);
     const content = `
       <div class="form-group">
         <label>${i18n("Term")}</label>
